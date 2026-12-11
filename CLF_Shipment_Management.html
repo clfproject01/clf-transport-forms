@@ -495,14 +495,11 @@ async function saveCrew(shipmentNo, primary, secondary, btn, l2primary, l2second
   btn.disabled = true; const old = btn.textContent; btn.textContent = 'Saving…';
   try{
     // l2primary/l2secondary are null when the card has no 2nd lorry — only send them when present
-    const url = SCRIPT_URL + '?action=ASSIGN_SHIPMENT_CREW'
-      + '&shipmentNo=' + encodeURIComponent(shipmentNo)
-      + '&primary='    + encodeURIComponent(primary)
-      + '&secondary='  + encodeURIComponent(secondary || '')
-      + '&branch='     + encodeURIComponent(BRANCH)
-      + (l2primary !== null ? ('&lorry2Primary=' + encodeURIComponent(l2primary || '') + '&lorry2Secondary=' + encodeURIComponent(l2secondary || '')) : '');
-    const res = await fetch(url);
-    const data = await res.json();
+    // [ShipAuth 2026-12] POST with the office session (token stays out of the URL)
+    const p = { formType:'ASSIGN_SHIPMENT_CREW', shipmentNo: shipmentNo, primary: primary,
+                secondary: secondary || '', branch: BRANCH };
+    if(l2primary !== null){ p.lorry2Primary = l2primary || ''; p.lorry2Secondary = l2secondary || ''; }
+    const data = await shipWrite(p);
     if(data && data.status === 'success'){
       showToast('Assigned ' + shipmentNo + ' → ' + primary + (secondary ? ' + ' + secondary : '')
         + (l2primary ? (' | 2nd lorry: ' + l2primary + (l2secondary ? ' + ' + l2secondary : '')) : ''), 'success');
@@ -523,11 +520,8 @@ async function deleteShipment(shipmentNo, btn, force){
   if(!force && !confirm('Delete shipment ' + shipmentNo + '?\n\nThis removes the lorry card and all its invoice rows. This cannot be undone.')) return;
   btn.disabled = true; const old = btn.textContent; btn.textContent = 'Deleting…';
   try{
-    const url = SCRIPT_URL + '?action=DELETE_SHIPMENT'
-      + '&shipmentNo=' + encodeURIComponent(shipmentNo)
-      + (force ? '&force=true' : '');
-    const res = await fetch(url);
-    const data = await res.json();
+    // [ShipAuth 2026-12] POST with the office session (token stays out of the URL)
+    const data = await shipWrite({ formType:'DELETE_SHIPMENT', shipmentNo: shipmentNo, force: force ? 'true' : '' });
     if(data && data.status === 'success'){
       showToast('Deleted ' + shipmentNo + ' (' + (data.itemsDeleted||0) + ' invoice rows removed)', 'success');
       loadShipments();
@@ -611,6 +605,7 @@ async function uploadCsv(file, mode){
   // NOTE: no comma pre-check — space-aligned fixed-width forms with small amounts have no commas.
   // The server-side arithmetic gate (sum == TOTAL) is the real guard against a wrong/garbage file.
 
+  await ensureOfficeSession();   // [ShipAuth 2026-12] Cancel still uploads during the trial; the server decides
   const token = 'imp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
   showToast(mode ? ('Importing as ' + (mode === 'append' ? '2nd trip' : 'replacement') + '…')
                  : ('Uploading "' + file.name + '"… verifying…'), 'info');
@@ -620,7 +615,8 @@ async function uploadCsv(file, mode){
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ formType: 'IMPORT_SHIPMENT', csvText: text, fileName: file.name,
-                             importedBy: 'SUPERVISOR', clientToken: token, mode: mode || '' })
+                             importedBy: 'SUPERVISOR', clientToken: token, mode: mode || '',
+                             authToken: _smToken() })
     });
   }catch(e){ showToast('Upload error: ' + (e.message || 'unknown'), 'danger'); return; }
 
@@ -639,6 +635,13 @@ async function uploadCsv(file, mode){
   if(!result){
     showToast('Upload sent, but no confirmation yet. Press Refresh in a moment to check.', 'warning');
     loadShipments();
+    return;
+  }
+
+  if(result.code === 'AUTH'){   // [ShipAuth 2026-12] server refused: nothing was imported
+    localStorage.removeItem(SM_AUTH_KEY);
+    showToast('Upload needs your Staff ID + PIN. NOT imported.', 'warning');
+    if(await ensureOfficeSession()){ uploadCsv(file, mode); }
     return;
   }
 
@@ -754,13 +757,13 @@ const SM_AUTH_KEY = 'clf_pallet_auth';
 function _smAuth(){ try{ return JSON.parse(localStorage.getItem(SM_AUTH_KEY)||'null'); }catch(e){ return null; } }
 function _smToken(){ var a=_smAuth(); return (a&&a.token)?a.token:''; }
 
-async function smPost(payload){
+async function smPost(payload, tries){
   var token = 'shm_' + Date.now() + '_' + Math.random().toString(36).slice(2,10);
   payload.clientToken = token;
   var fd = new FormData(); fd.append('data', JSON.stringify(payload));
   try{ await fetch(SCRIPT_URL, { method:'POST', mode:'no-cors', body: fd }); }
   catch(e){ return { status:'error', message:'No connection' }; }
-  for (var t=0;t<8;t++){
+  for (var t=0;t<(tries||8);t++){
     await new Promise(function(r){ setTimeout(r,1500); });
     try{
       var rb = await fetch(SCRIPT_URL + '?action=getImportResult&token=' + encodeURIComponent(token));
@@ -769,6 +772,23 @@ async function smPost(payload){
     }catch(e){}
   }
   return { status:'error', message:'No confirmation - refresh and check' };
+}
+
+/* [ShipAuth 2026-12] Delete / assign crew now ride the office Staff ID + PIN session.
+   Unlock is asked once (session lasts 30 days, shared with POD Admin / Pallet Store on this browser).
+   Cancel still sends during the log-only trial week; once the server enforces, it answers code AUTH
+   and the page asks for the PIN again. A refused write changed nothing, so one retry is safe. */
+async function shipWrite(payload){
+  await ensureOfficeSession();
+  payload.authToken = _smToken();
+  var rd = await smPost(payload, 20);
+  if (rd && rd.code === 'AUTH'){
+    localStorage.removeItem(SM_AUTH_KEY);
+    showToast('This needs your Staff ID + PIN. Nothing was changed yet.', 'warning');
+    if (await ensureOfficeSession()){ payload.authToken = _smToken(); rd = await smPost(payload, 20); }
+    else rd = { status:'error', code:'AUTH', message:'Locked - unlock with your Staff ID + PIN. Nothing was changed.' };
+  }
+  return rd;
 }
 
 async function ensureOfficeSession(){
