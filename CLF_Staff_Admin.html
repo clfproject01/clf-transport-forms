@@ -63,6 +63,7 @@
   .tab{height:36px;padding:0 20px;border:0;border-radius:999px;background:transparent;color:var(--navy);font-size:14px;font-weight:800;white-space:nowrap;}
   .tab:hover{background:var(--navy-tint);}
   .tab.on,.tab.on:hover{background:var(--navy);color:#fff;}
+  a.tab{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;}
   .tabpane{display:none;} .tabpane.on{display:block;}
 
   /* ---- cards ---- */
@@ -209,6 +210,7 @@
     th:last-child,td:last-child{padding-right:16px;}
     .tabs{display:flex;}
     .tab{flex:1 1 0;min-width:0;padding:0 8px;}
+    a.tab{white-space:normal;line-height:1.15;text-align:center;}
     .band__btn,.tab,.chip,.act-btn,.help-btn{height:auto;min-height:44px;}
     .addgrid,.frow{grid-template-columns:1fr;}
     .summary{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
@@ -253,6 +255,8 @@
       <button type="button" class="tab on" id="tab-drivers" data-tab="drivers">Drivers</button>
       <button type="button" class="tab" id="tab-leave" data-tab="leave">Leave</button>
       <button type="button" class="tab" id="tab-salesmen" data-tab="salesmen">Salesmen</button>
+      <!-- Portal login lives in the pilot portal (own sign-in there); ADMIN only, shown by _applyRoleTabs -->
+      <a class="tab" id="tab-portal" href="https://pilot.clftrading.com/staff_logins.html" style="display:none;">Portal login</a>
     </nav>
 
     <!-- TAB 1: DRIVERS (same roster block as CLF_Driver_Admin.html) -->
@@ -575,7 +579,7 @@ function showRestricted(){
 var _sessionOk = false;
 function _applyRoleTabs(){
   // hide the ADMIN-only tabs for non-admins
-  ['drivers','salesmen'].forEach(function(t){ var b=$('tab-'+t); if(b) b.style.display=_adminOk?'':'none'; });
+  ['drivers','salesmen','portal'].forEach(function(t){ var b=$('tab-'+t); if(b) b.style.display=_adminOk?'':'none'; });
 }
 async function checkAdminRole(){
   if(!_authToken()){ showLock(); return; }
