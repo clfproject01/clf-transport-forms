@@ -86,6 +86,16 @@
   .upper{text-transform:uppercase;}
   .upper::placeholder{text-transform:none;}
   .hint{margin-top:6px;font-size:13px;color:var(--muted);}
+  /* ---- type-to-search driver field [2026-12-24] ---- */
+  .pick{position:relative;}
+  .pick select{display:none;}
+  .pick input.is-set{border-color:var(--navy);font-weight:700;}
+  .pick-list{position:absolute;left:0;right:0;top:48px;z-index:20;margin:0;padding:4px;list-style:none;background:#fff;border:1.5px solid var(--ctl);border-radius:14px;box-shadow:0 8px 24px rgba(20,28,119,.14);max-height:320px;overflow:auto;}
+  .pick-list[hidden]{display:none;}
+  .pick-opt{display:block;width:100%;padding:9px 10px;border:0;border-radius:10px;background:transparent;text-align:left;font-size:15px;font-weight:700;cursor:pointer;}
+  .pick-opt small{display:block;font-size:12px;font-weight:600;color:var(--muted);}
+  .pick-opt.on,.pick-opt:hover{background:var(--navy-tint);}
+  .pick-none{padding:9px 10px;font-size:13px;color:var(--muted);}
   .addgrid{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:12px;align-items:end;}
   .fgrid{display:grid;gap:12px;}
   .frow{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end;}
@@ -324,8 +334,12 @@
             <h2>Mark leave</h2>
             <div class="fgrid">
               <div>
-                <label for="lvDriver">Driver</label>
-                <select id="lvDriver"><option value="">Loading drivers&hellip;</option></select>
+                <label for="lvDriverQ">Driver</label>
+                <div class="pick">
+                  <input id="lvDriverQ" type="text" class="upper" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Loading drivers&hellip;" disabled role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="lvDriverL">
+                  <ul class="pick-list" id="lvDriverL" role="listbox" hidden></ul>
+                  <select id="lvDriver" tabindex="-1" aria-hidden="true"><option value="">Loading drivers&hellip;</option></select>
+                </div>
               </div>
               <div class="frow">
                 <div>
@@ -375,8 +389,12 @@
             <h2>Remove leave</h2>
             <div class="fgrid">
               <div>
-                <label for="rmDriver">Driver</label>
-                <select id="rmDriver"><option value="">Loading drivers&hellip;</option></select>
+                <label for="rmDriverQ">Driver</label>
+                <div class="pick">
+                  <input id="rmDriverQ" type="text" class="upper" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Loading drivers&hellip;" disabled role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="rmDriverL">
+                  <ul class="pick-list" id="rmDriverL" role="listbox" hidden></ul>
+                  <select id="rmDriver" tabindex="-1" aria-hidden="true"><option value="">Loading drivers&hellip;</option></select>
+                </div>
               </div>
               <div class="frow">
                 <div>
@@ -789,6 +807,7 @@ async function loadLeaveRoster(){
   }catch(e){
     $('lvDriver').innerHTML='<option value="">Could not load drivers — Refresh</option>';
     $('rmDriver').innerHTML='<option value="">Could not load drivers — Refresh</option>';
+    syncDriverPick('lvDriver'); syncDriverPick('rmDriver');
     toast('err','<b>Driver list failed</b><br>'+esc(e && e.message ? e.message : 'network error'));
   }
 }
@@ -805,6 +824,68 @@ function fillDriverSelect(sel){
   });
   sel.innerHTML=h;
   if(prev && _roster.some(function(d){ return d.name===prev; })) sel.value=prev;
+  syncDriverPick(sel.id);
+}
+/* Type-to-search driver field [2026-12-24]. Boss: typing a name is easier than a long list.
+   The hidden <select> stays the value the rest of the page reads, so only a listed driver can be saved. */
+function _pickNorm(s){ return String(s==null?'':s).toLowerCase().replace(/[^a-z0-9]+/g,''); }
+function pickMatches(q, roster, max){
+  var n=_pickNorm(q); if(!n) return [];
+  var starts=[], has=[];
+  (roster||[]).forEach(function(d){
+    var name=_pickNorm(d.name), sid=_pickNorm(d.staffId);
+    if(!name) return;
+    if(name.indexOf(n)===0 || sid.indexOf(n)===0) starts.push(d);
+    else if(name.indexOf(n)>=0 || sid.indexOf(n)>=0) has.push(d);
+  });
+  var by=function(a,b){ return String(a.name||'').localeCompare(String(b.name||'')); };
+  return starts.sort(by).concat(has.sort(by)).slice(0, max||6);
+}
+function initDriverPick(selId){
+  var sel=$(selId), inp=$(selId+'Q'), list=$(selId+'L');
+  if(!sel || !inp || !list || inp._pick) return;
+  inp._pick=true;
+  var found=[], on=-1;
+  function close(){ list.hidden=true; inp.setAttribute('aria-expanded','false'); on=-1; }
+  function choose(d){ sel.value=d.name||''; inp.value=d.name||''; inp.classList.toggle('is-set', !!sel.value); close(); }
+  function paint(){
+    if(!found.length) list.innerHTML='<li class="pick-none">No driver with that name or staff ID</li>';
+    else list.innerHTML=found.map(function(d,i){
+      return '<li role="option"><button type="button" class="pick-opt'+(i===on?' on':'')+'" data-i="'+i+'" tabindex="-1">'+esc(d.name||'')+
+             '<small>'+esc((d.staffId||'No staff ID')+(d.branch?' · '+d.branch:''))+'</small></button></li>';
+    }).join('');
+    list.hidden=false; inp.setAttribute('aria-expanded','true');
+  }
+  inp.addEventListener('input', function(){
+    sel.value=''; inp.classList.remove('is-set');           // typing again un-picks
+    if(!_pickNorm(inp.value)){ close(); return; }
+    found=pickMatches(inp.value, _roster, 6); on=found.length?0:-1; paint();
+  });
+  inp.addEventListener('keydown', function(e){
+    if(list.hidden) return;
+    if(e.key==='ArrowDown' || e.key==='ArrowUp'){
+      e.preventDefault();
+      if(found.length){ on=(on+(e.key==='ArrowDown'?1:found.length-1))%found.length; paint(); }
+    }
+    else if(e.key==='Enter'){ e.preventDefault(); if(found[on]) choose(found[on]); }
+    else if(e.key==='Escape'){ close(); }
+  });
+  // keep the cursor in the box while a name is tapped, so the list does not close before the tap lands
+  ['pointerdown','mousedown'].forEach(function(ev){ list.addEventListener(ev, function(e){ e.preventDefault(); }); });
+  list.addEventListener('click', function(e){
+    var b=e.target.closest ? e.target.closest('.pick-opt') : null;
+    if(b && found[+b.getAttribute('data-i')]) choose(found[+b.getAttribute('data-i')]);
+  });
+  inp.addEventListener('blur', function(){ setTimeout(close, 200); });
+}
+function syncDriverPick(selId){
+  var sel=$(selId), inp=$(selId+'Q'); if(!sel || !inp) return;
+  initDriverPick(selId);
+  var loaded=!!(_roster && _roster.length);
+  inp.disabled=!loaded;
+  inp.placeholder=loaded ? 'Type name or staff ID' : ((sel.options[0] && sel.options[0].textContent) || 'Loading drivers…');
+  if(sel.value){ inp.value=sel.value; inp.classList.add('is-set'); }
+  else if(inp.classList.contains('is-set') || !loaded){ inp.value=''; inp.classList.remove('is-set'); }
 }
 // "Today on leave" — open GET endpoint. Task contract says {leaves:[...]} but the live
 // dashboard consumes {date, onLeave:[{driverName}...]} — accept all three array keys and
@@ -846,7 +927,7 @@ async function markLeave(){
   var start=$('lvStart').value;
   var end=(mode==='range')?$('lvEnd').value:start;
   var remarks=$('lvRemarks').value.trim();
-  if(!driverName){ toast('err','Select a driver'); return; }
+  if(!driverName){ toast('err','Type a name and pick the driver from the list'); return; }
   if(!start){ toast('err','Pick the date'); return; }
   if(mode==='range'){
     if(!end){ toast('err','Pick the end date'); return; }
@@ -883,7 +964,7 @@ async function removeLeave(){
   if(_busy) return;
   var driverName=$('rmDriver').value;
   var leaveDate=$('rmDate').value;
-  if(!driverName){ toast('err','Select a driver'); return; }
+  if(!driverName){ toast('err','Type a name and pick the driver from the list'); return; }
   if(!leaveDate){ toast('err','Pick the leave date to remove'); return; }
   if(!confirm('Remove leave?\n\n'+driverName+'\n'+leaveDate+'\n\nThe leave record for this date is deleted.')) return;
   _busy=true; var btn=$('rmBtn'); btn.disabled=true; btn.textContent='Removing…';
