@@ -501,8 +501,10 @@ async function saveCrew(shipmentNo, primary, secondary, btn, l2primary, l2second
       + '&secondary='  + encodeURIComponent(secondary || '')
       + '&branch='     + encodeURIComponent(BRANCH)
       + (l2primary !== null ? ('&lorry2Primary=' + encodeURIComponent(l2primary || '') + '&lorry2Secondary=' + encodeURIComponent(l2secondary || '')) : '');
-    const res = await fetch(url);
+    await _rgEnsure();                                  // [step5 2026-12-24] office writes carry the office grant
+    const res = await fetch(_rgUrl(url));
     const data = await res.json();
+    if(data && data.error === 'login'){ _loginNeeded(btn, old); return; }
     if(data && data.status === 'success'){
       showToast('Assigned ' + shipmentNo + ' → ' + primary + (secondary ? ' + ' + secondary : '')
         + (l2primary ? (' | 2nd lorry: ' + l2primary + (l2secondary ? ' + ' + l2secondary : '')) : ''), 'success');
@@ -526,8 +528,10 @@ async function deleteShipment(shipmentNo, btn, force){
     const url = SCRIPT_URL + '?action=DELETE_SHIPMENT'
       + '&shipmentNo=' + encodeURIComponent(shipmentNo)
       + (force ? '&force=true' : '');
-    const res = await fetch(url);
+    await _rgEnsure();                                  // [step5 2026-12-24]
+    const res = await fetch(_rgUrl(url));
     const data = await res.json();
+    if(data && data.error === 'login'){ _loginNeeded(btn, old); return; }
     if(data && data.status === 'success'){
       showToast('Deleted ' + shipmentNo + ' (' + (data.itemsDeleted||0) + ' invoice rows removed)', 'success');
       loadShipments();
@@ -620,7 +624,8 @@ async function uploadCsv(file, mode){
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ formType: 'IMPORT_SHIPMENT', csvText: text, fileName: file.name,
-                             importedBy: 'SUPERVISOR', clientToken: token, mode: mode || '' })
+                             importedBy: 'SUPERVISOR', clientToken: token, mode: mode || '',
+                             authToken: ((_rgAuth() || {}).token || '') })   // [step5 2026-12-24] office session
     });
   }catch(e){ showToast('Upload error: ' + (e.message || 'unknown'), 'danger'); return; }
 
@@ -641,6 +646,8 @@ async function uploadCsv(file, mode){
     loadShipments();
     return;
   }
+
+  if(result.error === 'login'){ _loginNeeded(null, ''); return; }   // [step5 2026-12-24]
 
   if(result.status === 'needs_decision'){
     // SAME route (DL#) already assigned to another lorry → the office wants 2 lorries on one route.
@@ -880,6 +887,13 @@ async function _rgEnsure(){
     }catch(e){}
   }
   return '';
+}
+// [step5 2026-12-24] the server refused an office write: no office login on this phone/PC
+function _loginNeeded(btn, old){
+  if (btn){ btn.disabled = false; btn.textContent = old; }
+  try{ localStorage.removeItem(RG_KEY); }catch(e){}
+  showToast('Office login needed. Unlock, then try again.', 'warning');
+  ensureOfficeSession();
 }
 function _rgAuth(){ try{ return JSON.parse(localStorage.getItem('clf_pallet_auth') || 'null'); }catch(e){ return null; } }
 
